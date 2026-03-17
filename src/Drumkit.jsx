@@ -9,7 +9,12 @@ const KEY_BINDINGS = {
   h: 'openhat',
 }
 
-function DrumPad({ onPress, label, isKeyPressed }) {
+const SOUND_TO_KEY = Object.entries(KEY_BINDINGS).reduce((acc, [key, sound]) => {
+  acc[sound] = key.toUpperCase()
+  return acc
+}, {})
+
+function DrumPad({ onPress, label, isKeyPressed, soundKey }) {
   const [pressed, setPressed] = useState(false)
   const active = pressed || isKeyPressed
 
@@ -20,10 +25,14 @@ function DrumPad({ onPress, label, isKeyPressed }) {
   const handlePointerUp = () => setPressed(false)
   const handlePointerLeave = () => setPressed(false)
 
+  const displayKey = SOUND_TO_KEY[soundKey] ?? ''
+
   return (
     <button
       type="button"
-      className="bg-[#9aabbd] rounded-[5px] shrink-0 size-[164px] transition-transform active:scale-[0.97] focus:outline-none focus-visible:ring-2 focus-visible:ring-white/50"
+      className={`bg-[#9aabbd] rounded-[5px] shrink-0 size-[164px] transition-transform focus:outline-none focus-visible:ring-2 focus-visible:ring-white/50 ${
+        active ? 'scale-[0.97]' : 'scale-100'
+      }`}
       style={{
         boxShadow: active
           ? '4px -2px 4px 0px rgba(0,0,0,0.25)'
@@ -32,8 +41,18 @@ function DrumPad({ onPress, label, isKeyPressed }) {
       onPointerDown={handlePointerDown}
       onPointerUp={handlePointerUp}
       onPointerLeave={handlePointerLeave}
-      aria-label={label}
-    />
+      aria-label={`${label} drum pad${displayKey ? `, key ${displayKey}` : ''}`}
+    >
+      <span className="sr-only">{label}</span>
+      <span className="flex flex-col items-center justify-center text-sm font-semibold text-[#2d2451] select-none">
+        <span>{label}</span>
+        {displayKey && (
+          <span className="mt-1 inline-flex items-center justify-center rounded px-2 py-0.5 text-[11px] font-mono uppercase bg-white/70 text-[#2d2451]">
+            {displayKey}
+          </span>
+        )}
+      </span>
+    </button>
   )
 }
 
@@ -44,10 +63,11 @@ function InstrumentRow({ title, pads, onPlay, activeKey }) {
         {title}
       </p>
       <div className="flex items-center justify-center gap-[16px] flex-wrap">
-        {pads.map((pad, i) => (
+        {pads.map((pad) => (
           <DrumPad
-            key={i}
+            key={pad.soundKey}
             label={pad.label}
+            soundKey={pad.soundKey}
             onPress={() => onPlay?.(pad.soundKey)}
             isKeyPressed={activeKey === pad.soundKey}
           />
@@ -60,6 +80,11 @@ function InstrumentRow({ title, pads, onPlay, activeKey }) {
 // Web Audio drum synthesis (no external files, works everywhere)
 function useDrumSounds() {
   const ctxRef = useRef(null)
+  const noiseBuffersRef = useRef({
+    snare: null,
+    hihat: null,
+    openhat: null,
+  })
 
   const getContext = useCallback(() => {
     if (ctxRef.current) return ctxRef.current
@@ -67,112 +92,125 @@ function useDrumSounds() {
     return ctxRef.current
   }, [])
 
-  const play = useCallback((soundKey) => {
-    const ctx = getContext()
-    const now = ctx.currentTime
+  const getOrCreateNoiseBuffer = useCallback(
+    (type, durationSeconds, amplitude) => {
+      const ctx = getContext()
+      const key = type
+      if (noiseBuffersRef.current[key]) return noiseBuffersRef.current[key]
+      const buffer = ctx.createBuffer(1, ctx.sampleRate * durationSeconds, ctx.sampleRate)
+      const data = buffer.getChannelData(0)
+      for (let i = 0; i < data.length; i++) {
+        data[i] = (Math.random() * 2 - 1) * amplitude
+      }
+      noiseBuffersRef.current[key] = buffer
+      return buffer
+    },
+    [getContext],
+  )
 
-    switch (soundKey) {
-      case 'kick': {
-        const osc = ctx.createOscillator()
-        const gain = ctx.createGain()
-        osc.connect(gain)
-        gain.connect(ctx.destination)
-        osc.frequency.setValueAtTime(150, now)
-        osc.frequency.exponentialRampToValueAtTime(0.01, now + 0.4)
-        osc.type = 'sine'
-        gain.gain.setValueAtTime(1, now)
-        gain.gain.exponentialRampToValueAtTime(0.01, now + 0.4)
-        osc.start(now)
-        osc.stop(now + 0.4)
-        break
+  const play = useCallback(
+    (soundKey) => {
+      const ctx = getContext()
+      const now = ctx.currentTime
+
+      switch (soundKey) {
+        case 'kick': {
+          const osc = ctx.createOscillator()
+          const gain = ctx.createGain()
+          osc.connect(gain)
+          gain.connect(ctx.destination)
+          osc.frequency.setValueAtTime(150, now)
+          osc.frequency.exponentialRampToValueAtTime(0.01, now + 0.4)
+          osc.type = 'sine'
+          gain.gain.setValueAtTime(1, now)
+          gain.gain.exponentialRampToValueAtTime(0.01, now + 0.4)
+          osc.start(now)
+          osc.stop(now + 0.4)
+          break
+        }
+        case 'snare': {
+          const noiseBuffer = getOrCreateNoiseBuffer('snare', 0.3, 0.5)
+          const noise = ctx.createBufferSource()
+          noise.buffer = noiseBuffer
+          const noiseGain = ctx.createGain()
+          noiseGain.gain.setValueAtTime(0.4, now)
+          noiseGain.gain.exponentialRampToValueAtTime(0.01, now + 0.2)
+          noise.connect(noiseGain)
+          noiseGain.connect(ctx.destination)
+          noise.start(now)
+          noise.stop(now + 0.2)
+          const osc = ctx.createOscillator()
+          const oscGain = ctx.createGain()
+          osc.connect(oscGain)
+          oscGain.connect(ctx.destination)
+          osc.frequency.setValueAtTime(180, now)
+          osc.frequency.exponentialRampToValueAtTime(0.01, now + 0.1)
+          oscGain.gain.setValueAtTime(0.3, now)
+          oscGain.gain.exponentialRampToValueAtTime(0.01, now + 0.1)
+          osc.start(now)
+          osc.stop(now + 0.1)
+          break
+        }
+        case 'tom1': {
+          const osc = ctx.createOscillator()
+          const gain = ctx.createGain()
+          osc.connect(gain)
+          gain.connect(ctx.destination)
+          osc.frequency.setValueAtTime(120, now)
+          osc.frequency.exponentialRampToValueAtTime(40, now + 0.25)
+          osc.type = 'sine'
+          gain.gain.setValueAtTime(0.6, now)
+          gain.gain.exponentialRampToValueAtTime(0.01, now + 0.25)
+          osc.start(now)
+          osc.stop(now + 0.25)
+          break
+        }
+        case 'tom2': {
+          const osc = ctx.createOscillator()
+          const gain = ctx.createGain()
+          osc.connect(gain)
+          gain.connect(ctx.destination)
+          osc.frequency.setValueAtTime(90, now)
+          osc.frequency.exponentialRampToValueAtTime(30, now + 0.3)
+          osc.type = 'sine'
+          gain.gain.setValueAtTime(0.5, now)
+          gain.gain.exponentialRampToValueAtTime(0.01, now + 0.3)
+          osc.start(now)
+          osc.stop(now + 0.3)
+          break
+        }
+        case 'hihat': {
+          const buffer = getOrCreateNoiseBuffer('hihat', 0.08, 0.3)
+          const src = ctx.createBufferSource()
+          src.buffer = buffer
+          const gain = ctx.createGain()
+          gain.gain.setValueAtTime(0.4, now)
+          gain.gain.exponentialRampToValueAtTime(0.01, now + 0.05)
+          src.connect(gain)
+          gain.connect(ctx.destination)
+          src.start(now)
+          src.stop(now + 0.08)
+          break
+        }
+        case 'openhat': {
+          const buffer = getOrCreateNoiseBuffer('openhat', 0.25, 0.25)
+          const src = ctx.createBufferSource()
+          src.buffer = buffer
+          const gain = ctx.createGain()
+          gain.gain.setValueAtTime(0.35, now)
+          gain.gain.exponentialRampToValueAtTime(0.01, now + 0.2)
+          src.connect(gain)
+          gain.connect(ctx.destination)
+          src.start(now)
+          src.stop(now + 0.25)
+          break
+        }
+        default:
+          break
       }
-      case 'snare': {
-        const noise = ctx.createBufferSource()
-        const noiseBuffer = ctx.createBuffer(1, ctx.sampleRate * 0.3, ctx.sampleRate)
-        const data = noiseBuffer.getChannelData(0)
-        for (let i = 0; i < data.length; i++) data[i] = (Math.random() * 2 - 1) * 0.5
-        noise.buffer = noiseBuffer
-        const noiseGain = ctx.createGain()
-        noiseGain.gain.setValueAtTime(0.4, now)
-        noiseGain.gain.exponentialRampToValueAtTime(0.01, now + 0.2)
-        noise.connect(noiseGain)
-        noiseGain.connect(ctx.destination)
-        noise.start(now)
-        noise.stop(now + 0.2)
-        const osc = ctx.createOscillator()
-        const oscGain = ctx.createGain()
-        osc.connect(oscGain)
-        oscGain.connect(ctx.destination)
-        osc.frequency.setValueAtTime(180, now)
-        osc.frequency.exponentialRampToValueAtTime(0.01, now + 0.1)
-        oscGain.gain.setValueAtTime(0.3, now)
-        oscGain.gain.exponentialRampToValueAtTime(0.01, now + 0.1)
-        osc.start(now)
-        osc.stop(now + 0.1)
-        break
-      }
-      case 'tom1': {
-        const osc = ctx.createOscillator()
-        const gain = ctx.createGain()
-        osc.connect(gain)
-        gain.connect(ctx.destination)
-        osc.frequency.setValueAtTime(120, now)
-        osc.frequency.exponentialRampToValueAtTime(40, now + 0.25)
-        osc.type = 'sine'
-        gain.gain.setValueAtTime(0.6, now)
-        gain.gain.exponentialRampToValueAtTime(0.01, now + 0.25)
-        osc.start(now)
-        osc.stop(now + 0.25)
-        break
-      }
-      case 'tom2': {
-        const osc = ctx.createOscillator()
-        const gain = ctx.createGain()
-        osc.connect(gain)
-        gain.connect(ctx.destination)
-        osc.frequency.setValueAtTime(90, now)
-        osc.frequency.exponentialRampToValueAtTime(30, now + 0.3)
-        osc.type = 'sine'
-        gain.gain.setValueAtTime(0.5, now)
-        gain.gain.exponentialRampToValueAtTime(0.01, now + 0.3)
-        osc.start(now)
-        osc.stop(now + 0.3)
-        break
-      }
-      case 'hihat': {
-        const buffer = ctx.createBuffer(1, ctx.sampleRate * 0.08, ctx.sampleRate)
-        const data = buffer.getChannelData(0)
-        for (let i = 0; i < data.length; i++) data[i] = (Math.random() * 2 - 1) * 0.3
-        const src = ctx.createBufferSource()
-        src.buffer = buffer
-        const gain = ctx.createGain()
-        gain.gain.setValueAtTime(0.4, now)
-        gain.gain.exponentialRampToValueAtTime(0.01, now + 0.05)
-        src.connect(gain)
-        gain.connect(ctx.destination)
-        src.start(now)
-        src.stop(now + 0.08)
-        break
-      }
-      case 'openhat': {
-        const buffer = ctx.createBuffer(1, ctx.sampleRate * 0.25, ctx.sampleRate)
-        const data = buffer.getChannelData(0)
-        for (let i = 0; i < data.length; i++) data[i] = (Math.random() * 2 - 1) * 0.25
-        const src = ctx.createBufferSource()
-        src.buffer = buffer
-        const gain = ctx.createGain()
-        gain.gain.setValueAtTime(0.35, now)
-        gain.gain.exponentialRampToValueAtTime(0.01, now + 0.2)
-        src.connect(gain)
-        gain.connect(ctx.destination)
-        src.start(now)
-        src.stop(now + 0.25)
-        break
-      }
-      default:
-        break
-    }
-  }, [getContext])
+    },
+    [getContext, getOrCreateNoiseBuffer],
+  )
 
   const unlock = useCallback(() => {
     const ctx = getContext()
@@ -226,7 +264,9 @@ export default function Drumkit() {
     if (!el) return
     const ro = new ResizeObserver(([entry]) => {
       const { width, height } = entry.contentRect
-      setCanvasSize({ w: width, h: height })
+      setCanvasSize((prev) =>
+        prev.w === width && prev.h === height ? prev : { w: width, h: height },
+      )
     })
     ro.observe(el)
     return () => ro.disconnect()
@@ -238,19 +278,21 @@ export default function Drumkit() {
     const ctx = canvas.getContext('2d')
     canvas.width = canvasSize.w
     canvas.height = canvasSize.h
-    let frame = 0
+    let frameId = 0
     let anim = 0
+    const { w, h } = canvasSize
+    const midY = h / 2
+
     const loop = () => {
-      frame = requestAnimationFrame(loop)
+      frameId = requestAnimationFrame(loop)
       anim += 0.02
       ctx.fillStyle = '#028b5a'
-      ctx.fillRect(0, 0, canvasSize.w, canvasSize.h)
+      ctx.fillRect(0, 0, w, h)
       ctx.strokeStyle = 'rgba(45, 36, 81, 0.4)'
       ctx.lineWidth = 2
       ctx.beginPath()
-      const midY = canvasSize.h / 2
-      for (let x = 0; x <= canvasSize.w; x += 4) {
-        const t = (x / canvasSize.w) * Math.PI * 2 + anim
+      for (let x = 0; x <= w; x += 4) {
+        const t = (x / w) * Math.PI * 2 + anim
         const y = midY + Math.sin(t) * 12 + Math.sin(t * 2.3) * 8
         if (x === 0) ctx.moveTo(x, y)
         else ctx.lineTo(x, y)
@@ -258,11 +300,19 @@ export default function Drumkit() {
       ctx.stroke()
     }
     loop()
-    return () => cancelAnimationFrame(frame)
+    return () => {
+      if (frameId) cancelAnimationFrame(frameId)
+    }
   }, [canvasSize])
 
   return (
-    <div className="bg-[#dae1d1] flex flex-col gap-2 items-center justify-center px-4 min-h-full w-full box-border max-w-[440px] mx-auto">
+    <div className="bg-[#dae1d1] flex flex-col gap-3 items-center justify-center px-4 py-6 min-h-full w-full box-border max-w-[480px] mx-auto">
+      <header className="w-full text-center mb-1">
+        <h1 className="text-lg font-semibold text-[#2d2451]">Pocket Drumkit</h1>
+        <p className="mt-1 text-xs text-[#2d2451]/80">
+          Tap pads or use keys <span className="font-mono">A S D F G H</span>.
+        </p>
+      </header>
       {/* Waveform Visualizer */}
       <div className="bg-[#028b5a] h-[195px] relative rounded-lg shrink-0 w-full overflow-hidden">
         <div
@@ -277,7 +327,7 @@ export default function Drumkit() {
       </div>
 
       {/* Instrument Pads */}
-      <div className="bg-[#7d6e78] flex flex-col gap-4 items-center p-8 rounded-lg shrink-0 w-full">
+      <div className="bg-[#7d6e78] flex flex-col gap-4 items-center p-6 rounded-lg shrink-0 w-full">
         <InstrumentRow
           title="Kick + Snare"
           pads={[
